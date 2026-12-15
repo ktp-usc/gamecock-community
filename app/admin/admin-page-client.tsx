@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Download,
   Plus,
   RefreshCw,
 } from "lucide-react";
@@ -14,6 +15,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { authClient } from "@/lib/auth/client";
 import type { VolunteerRecord } from "@/lib/api/volunteers";
 import type { TimeEntryRecord } from "@/lib/time-entries";
+import { buildVolunteersCsv, formatIsoDate } from "@/lib/volunteer-csv";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -92,6 +94,26 @@ function formatHours(startISO: string, endISO: string) {
   return `${hours}h ${minutes}m`;
 }
 
+function formatAddedLabel(iso: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(iso));
+}
+
+function downloadVolunteersCsv(volunteers: VolunteerRecord[]) {
+  const blob = new Blob([buildVolunteersCsv(volunteers)], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `volunteers-${formatIsoDate(new Date())}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function AdminPageClient({
   adminEmail,
   initialAuthenticated,
@@ -99,6 +121,7 @@ export default function AdminPageClient({
   const [password, setPassword] = useState("");
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
   const [entries, setEntries] = useState<VolunteerLogEntry[]>([]);
+  const [volunteers, setVolunteers] = useState<VolunteerRecord[]>([]);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -136,12 +159,14 @@ export default function AdminPageClient({
 
       if (!volunteersResponse.ok) {
         setEntries([]);
+        setVolunteers([]);
         setError(volunteersPayload.error ?? "Unable to load volunteers.");
         return;
       }
 
       if (!timeEntriesResponse.ok) {
         setEntries([]);
+        setVolunteers([]);
         setError(timeEntriesPayload.error ?? "Unable to load time entries.");
         return;
       }
@@ -178,8 +203,10 @@ export default function AdminPageClient({
         });
 
       setEntries(nextEntries);
+      setVolunteers(volunteersPayload.volunteers ?? []);
     } catch (loadError) {
       setEntries([]);
+      setVolunteers([]);
       setError(
         loadError instanceof Error
           ? loadError.message
@@ -197,6 +224,7 @@ export default function AdminPageClient({
     }
 
     setEntries([]);
+    setVolunteers([]);
   }, [authenticated]);
 
   async function handleLogin() {
@@ -243,6 +271,7 @@ export default function AdminPageClient({
 
       setAuthenticated(false);
       setEntries([]);
+      setVolunteers([]);
       setPassword("");
       setSearch("");
       setShowModal(false);
@@ -562,6 +591,80 @@ export default function AdminPageClient({
                 </Button>
               </div>
             </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="mx-auto mt-8 w-full max-w-6xl rounded-[28px] border-slate-200 bg-white shadow-[0_18px_48px_rgba(15,23,42,0.08)]">
+        <CardHeader className="px-6 pt-6 sm:px-10 sm:pt-7">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+            <div className="space-y-2">
+              <CardTitle className="text-3xl text-[#7a1c1c] sm:text-4xl">
+                All Volunteers
+              </CardTitle>
+              <CardDescription className="max-w-2xl text-base leading-7 text-slate-600">
+                Everyone added to the portal, sorted by last name.{" "}
+                {volunteers.length === 1
+                  ? "1 volunteer."
+                  : `${volunteers.length} volunteers.`}
+              </CardDescription>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => downloadVolunteersCsv(volunteers)}
+              disabled={volunteers.length === 0}
+              className="h-11 rounded-2xl border-slate-300 bg-white px-4 text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              <Download className="size-4" />
+              Download CSV
+            </Button>
+          </div>
+        </CardHeader>
+
+        <CardContent className="px-6 pb-7 sm:px-10 sm:pb-8">
+          <div className="overflow-hidden rounded-[24px] border border-slate-200 bg-white">
+            <Table>
+              <TableHeader className="bg-[#7a1c1c] [&_tr]:border-0">
+                <TableRow className="hover:bg-[#7a1c1c]">
+                  <TableHead className="h-12 px-4 text-sm font-semibold text-white">
+                    Name
+                  </TableHead>
+                  <TableHead className="h-12 px-4 text-sm font-semibold text-white">
+                    Date Added
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {volunteers.length === 0 ? (
+                  <TableRow className="border-slate-200 hover:bg-white">
+                    <TableCell
+                      colSpan={2}
+                      className="px-4 py-12 text-center text-base text-slate-500"
+                    >
+                      No volunteers yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  volunteers.map((volunteer, index) => (
+                    <TableRow
+                      key={volunteer.id}
+                      className={`border-slate-200 ${
+                        index % 2 === 0 ? "bg-white" : "bg-slate-50/80"
+                      } hover:bg-slate-100/70`}
+                    >
+                      <TableCell className="px-4 py-3 font-medium text-slate-900">
+                        {`${volunteer.firstName} ${volunteer.lastName}`.trim()}
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-slate-700">
+                        {formatAddedLabel(volunteer.createdAt)}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
           </div>
         </CardContent>
       </Card>

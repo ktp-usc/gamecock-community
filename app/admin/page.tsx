@@ -1,12 +1,9 @@
 import AdminPageClient from "@/app/admin/admin-page-client";
-import { authServer } from "@/lib/auth/server";
+import { isAdminSession } from "@/lib/auth/admin";
 
 export default async function AdminPage() {
   const adminEmail = process.env.ADMIN_EMAIL ?? "";
-  const { data: session } = await authServer.getSession();
-  const initialAuthenticated =
-    !!adminEmail &&
-    session?.user?.email?.toLowerCase() === adminEmail.toLowerCase();
+  const initialAuthenticated = await isAdminSession();
 
   return (
     <AdminPageClient

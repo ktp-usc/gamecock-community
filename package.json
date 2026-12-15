@@ -9,6 +9,7 @@
     "postinstall": "prisma generate",
     "lint": "eslint",
     "db:seed": "ts-node prisma/seed.ts",
+    "test": "tsx --test --experimental-test-module-mocks tests/*.test.ts",
     "test:volunteers": "tsx scripts/test-volunteers.ts",
     "test:time-entries": "tsx scripts/test-time-entries.ts"
   },

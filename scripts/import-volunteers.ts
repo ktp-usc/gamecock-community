@@ -5,7 +5,6 @@ import * as path from "node:path";
 
 import { prisma } from "../lib/prisma";
 import { createVolunteer, listVolunteers } from "../lib/server/volunteers";
-import type { VolunteerRecord } from "../lib/api/volunteers";
 
 const csvPath = path.join(process.cwd(), "scripts", "Volunteer_Names_Cleaned.csv");
 
@@ -44,7 +43,7 @@ async function main() {
   const csvRows = parseCsvRows(rawCsv);
   const existingVolunteers = await listVolunteers();
   const knownVolunteerKeys = new Set(
-    existingVolunteers.map((volunteer: VolunteerRecord) =>
+    existingVolunteers.map((volunteer) =>
       toVolunteerKey(volunteer.firstName, volunteer.lastName),
     ),
   );

@@ -7,6 +7,7 @@ export type VolunteerRecord = {
     id: string;
     firstName: string;
     lastName: string;
+    createdAt: string;
 };
 
 export const volunteersQueryKey = ["volunteers"] as const;
