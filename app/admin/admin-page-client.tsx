@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ChevronLeft,
@@ -102,6 +102,24 @@ function formatAddedLabel(iso: string) {
   }).format(new Date(iso));
 }
 
+async function fetchJson<T extends { error?: string }>(
+  url: string,
+  fallbackError: string,
+) {
+  const response = await fetch(url, { method: "GET", cache: "no-store" });
+  const payload = (await response.json()) as T;
+
+  if (!response.ok) {
+    throw new Error(payload.error ?? fallbackError);
+  }
+
+  return payload;
+}
+
+function errorMessage(reason: unknown) {
+  return reason instanceof Error ? reason.message : "Unable to load volunteer log.";
+}
+
 function downloadVolunteersCsv(volunteers: VolunteerRecord[]) {
   const blob = new Blob([buildVolunteersCsv(volunteers)], {
     type: "text/csv;charset=utf-8",
@@ -130,6 +148,8 @@ export default function AdminPageClient({
   const [showModal, setShowModal] = useState(false);
   const [newVolunteerName, setNewVolunteerName] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+  // Bumped by each refresh and by logout; only the newest refresh may update state.
+  const refreshGeneration = useRef(0);
 
   const currentMonthYear = new Date().toLocaleString("en-US", {
     month: "long",
@@ -137,48 +157,48 @@ export default function AdminPageClient({
   });
 
   async function refreshEntries() {
+    const generation = ++refreshGeneration.current;
+    const isLatest = () => generation === refreshGeneration.current;
+
     try {
       setIsRefreshing(true);
       setError("");
 
-      const [volunteersResponse, timeEntriesResponse] = await Promise.all([
-        fetch("/api/volunteers", {
-          method: "GET",
-          cache: "no-store",
-        }),
-        fetch("/api/time-entries", {
-          method: "GET",
-          cache: "no-store",
-        }),
+      // Settled separately so a time-log failure doesn't hide the roster.
+      const [volunteersResult, timeEntriesResult] = await Promise.allSettled([
+        fetchJson<VolunteersResponse>("/api/volunteers", "Unable to load volunteers."),
+        fetchJson<TimeEntriesResponse>("/api/time-entries", "Unable to load time entries."),
       ]);
 
-      const volunteersPayload =
-        (await volunteersResponse.json()) as VolunteersResponse;
-      const timeEntriesPayload =
-        (await timeEntriesResponse.json()) as TimeEntriesResponse;
-
-      if (!volunteersResponse.ok) {
-        setEntries([]);
-        setVolunteers([]);
-        setError(volunteersPayload.error ?? "Unable to load volunteers.");
+      if (!isLatest()) {
         return;
       }
 
-      if (!timeEntriesResponse.ok) {
+      // The log needs the roster for names, so without it show neither.
+      if (volunteersResult.status === "rejected") {
         setEntries([]);
         setVolunteers([]);
-        setError(timeEntriesPayload.error ?? "Unable to load time entries.");
+        setError(errorMessage(volunteersResult.reason));
+        return;
+      }
+
+      const nextVolunteers = volunteersResult.value.volunteers ?? [];
+      setVolunteers(nextVolunteers);
+
+      if (timeEntriesResult.status === "rejected") {
+        setEntries([]);
+        setError(errorMessage(timeEntriesResult.reason));
         return;
       }
 
       const volunteerMap = new Map(
-        (volunteersPayload.volunteers ?? []).map((volunteer) => [
+        nextVolunteers.map((volunteer) => [
           volunteer.id,
           `${volunteer.firstName} ${volunteer.lastName}`.trim(),
         ]),
       );
 
-      const nextEntries: VolunteerLogEntry[] = (timeEntriesPayload.timeEntries ?? [])
+      const nextEntries: VolunteerLogEntry[] = (timeEntriesResult.value.timeEntries ?? [])
         .slice()
         .sort(
           (firstEntry, secondEntry) =>
@@ -203,17 +223,15 @@ export default function AdminPageClient({
         });
 
       setEntries(nextEntries);
-      setVolunteers(volunteersPayload.volunteers ?? []);
     } catch (loadError) {
-      setEntries([]);
-      setVolunteers([]);
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : "Unable to load volunteer log.",
-      );
+      if (isLatest()) {
+        setEntries([]);
+        setError(errorMessage(loadError));
+      }
     } finally {
-      setIsRefreshing(false);
+      if (isLatest()) {
+        setIsRefreshing(false);
+      }
     }
   }
 
@@ -269,6 +287,8 @@ export default function AdminPageClient({
         return;
       }
 
+      refreshGeneration.current += 1;
+      setIsRefreshing(false);
       setAuthenticated(false);
       setEntries([]);
       setVolunteers([]);
