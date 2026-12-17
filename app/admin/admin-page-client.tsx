@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Download,
   Plus,
   RefreshCw,
 } from "lucide-react";
@@ -13,7 +14,12 @@ import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { authClient } from "@/lib/auth/client";
 import type { VolunteerRecord } from "@/lib/api/volunteers";
-import type { TimeEntryRecord } from "@/lib/time-entries";
+import {
+  formatTotalHours,
+  totalHoursByVolunteer,
+  type TimeEntryRecord,
+} from "@/lib/time-entries";
+import { buildVolunteersCsv, formatIsoDate } from "@/lib/volunteer-csv";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -92,6 +98,47 @@ function formatHours(startISO: string, endISO: string) {
   return `${hours}h ${minutes}m`;
 }
 
+function formatAddedLabel(iso: string) {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(iso));
+}
+
+async function fetchJson<T extends { error?: string }>(
+  url: string,
+  fallbackError: string,
+) {
+  const response = await fetch(url, { method: "GET", cache: "no-store" });
+  const payload = (await response.json()) as T;
+
+  if (!response.ok) {
+    throw new Error(payload.error ?? fallbackError);
+  }
+
+  return payload;
+}
+
+function errorMessage(reason: unknown) {
+  return reason instanceof Error ? reason.message : "Unable to load volunteer log.";
+}
+
+function downloadVolunteersCsv(
+  volunteers: VolunteerRecord[],
+  hoursByVolunteer: Map<string, number> | null,
+) {
+  const blob = new Blob([buildVolunteersCsv(volunteers, hoursByVolunteer)], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `volunteers-${formatIsoDate(new Date())}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function AdminPageClient({
   adminEmail,
   initialAuthenticated,
@@ -99,6 +146,12 @@ export default function AdminPageClient({
   const [password, setPassword] = useState("");
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
   const [entries, setEntries] = useState<VolunteerLogEntry[]>([]);
+  const [volunteers, setVolunteers] = useState<VolunteerRecord[]>([]);
+  // null until the time log loads, so unknown totals never show as 0
+  const [hoursByVolunteer, setHoursByVolunteer] = useState<Map<
+    string,
+    number
+  > | null>(null);
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -106,7 +159,11 @@ export default function AdminPageClient({
   const [isAddingVolunteer, setIsAddingVolunteer] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [newVolunteerName, setNewVolunteerName] = useState("");
+  // Set when the server reports the name already exists; the next submit adds anyway
+  const [duplicateWarning, setDuplicateWarning] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+  // Bumped by each refresh and by logout; only the newest refresh may update state.
+  const refreshGeneration = useRef(0);
 
   const currentMonthYear = new Date().toLocaleString("en-US", {
     month: "long",
@@ -114,46 +171,51 @@ export default function AdminPageClient({
   });
 
   async function refreshEntries() {
+    const generation = ++refreshGeneration.current;
+    const isLatest = () => generation === refreshGeneration.current;
+
     try {
       setIsRefreshing(true);
       setError("");
 
-      const [volunteersResponse, timeEntriesResponse] = await Promise.all([
-        fetch("/api/volunteers", {
-          method: "GET",
-          cache: "no-store",
-        }),
-        fetch("/api/time-entries", {
-          method: "GET",
-          cache: "no-store",
-        }),
+      // Settled separately so a time-log failure doesn't hide the roster.
+      const [volunteersResult, timeEntriesResult] = await Promise.allSettled([
+        fetchJson<VolunteersResponse>("/api/volunteers", "Unable to load volunteers."),
+        fetchJson<TimeEntriesResponse>("/api/time-entries", "Unable to load time entries."),
       ]);
 
-      const volunteersPayload =
-        (await volunteersResponse.json()) as VolunteersResponse;
-      const timeEntriesPayload =
-        (await timeEntriesResponse.json()) as TimeEntriesResponse;
-
-      if (!volunteersResponse.ok) {
-        setEntries([]);
-        setError(volunteersPayload.error ?? "Unable to load volunteers.");
+      if (!isLatest()) {
         return;
       }
 
-      if (!timeEntriesResponse.ok) {
+      // The log needs the roster for names, so without it show neither.
+      if (volunteersResult.status === "rejected") {
         setEntries([]);
-        setError(timeEntriesPayload.error ?? "Unable to load time entries.");
+        setVolunteers([]);
+        setHoursByVolunteer(null);
+        setError(errorMessage(volunteersResult.reason));
+        return;
+      }
+
+      const nextVolunteers = volunteersResult.value.volunteers ?? [];
+      setVolunteers(nextVolunteers);
+
+      if (timeEntriesResult.status === "rejected") {
+        setEntries([]);
+        setHoursByVolunteer(null);
+        setError(errorMessage(timeEntriesResult.reason));
         return;
       }
 
       const volunteerMap = new Map(
-        (volunteersPayload.volunteers ?? []).map((volunteer) => [
+        nextVolunteers.map((volunteer) => [
           volunteer.id,
           `${volunteer.firstName} ${volunteer.lastName}`.trim(),
         ]),
       );
 
-      const nextEntries: VolunteerLogEntry[] = (timeEntriesPayload.timeEntries ?? [])
+      const timeEntries = timeEntriesResult.value.timeEntries ?? [];
+      const nextEntries: VolunteerLogEntry[] = timeEntries
         .slice()
         .sort(
           (firstEntry, secondEntry) =>
@@ -178,15 +240,17 @@ export default function AdminPageClient({
         });
 
       setEntries(nextEntries);
+      setHoursByVolunteer(totalHoursByVolunteer(timeEntries));
     } catch (loadError) {
-      setEntries([]);
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : "Unable to load volunteer log.",
-      );
+      if (isLatest()) {
+        setEntries([]);
+        setHoursByVolunteer(null);
+        setError(errorMessage(loadError));
+      }
     } finally {
-      setIsRefreshing(false);
+      if (isLatest()) {
+        setIsRefreshing(false);
+      }
     }
   }
 
@@ -197,6 +261,8 @@ export default function AdminPageClient({
     }
 
     setEntries([]);
+    setVolunteers([]);
+    setHoursByVolunteer(null);
   }, [authenticated]);
 
   async function handleLogin() {
@@ -241,12 +307,17 @@ export default function AdminPageClient({
         return;
       }
 
+      refreshGeneration.current += 1;
+      setIsRefreshing(false);
       setAuthenticated(false);
       setEntries([]);
+      setVolunteers([]);
+      setHoursByVolunteer(null);
       setPassword("");
       setSearch("");
       setShowModal(false);
       setNewVolunteerName("");
+      setDuplicateWarning("");
     } catch {
       setError("Unable to log out.");
     } finally {
@@ -283,6 +354,7 @@ export default function AdminPageClient({
         body: JSON.stringify({
           firstName,
           lastName,
+          ...(duplicateWarning ? { allowDuplicate: true } : {}),
         }),
       });
 
@@ -291,10 +363,18 @@ export default function AdminPageClient({
           | { error?: string }
           | null;
 
+        if (response.status === 409) {
+          setDuplicateWarning(
+            payload?.error ?? "A volunteer with this name already exists.",
+          );
+          return;
+        }
+
         setError(payload?.error ?? "Failed to add volunteer.");
         return;
       }
 
+      setDuplicateWarning("");
       setNewVolunteerName("");
       setShowModal(false);
       await refreshEntries();
@@ -566,6 +646,89 @@ export default function AdminPageClient({
         </CardContent>
       </Card>
 
+      <Card className="mx-auto mt-8 w-full max-w-6xl rounded-[28px] border-slate-200 bg-white shadow-[0_18px_48px_rgba(15,23,42,0.08)]">
+        <CardHeader className="px-6 pt-6 sm:px-10 sm:pt-7">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+            <div className="space-y-2">
+              <CardTitle className="text-3xl text-[#7a1c1c] sm:text-4xl">
+                All Volunteers
+              </CardTitle>
+              <CardDescription className="max-w-2xl text-base leading-7 text-slate-600">
+                Everyone added to the portal, sorted by last name. Total hours
+                count completed shifts.{" "}
+                {volunteers.length === 1
+                  ? "1 volunteer."
+                  : `${volunteers.length} volunteers.`}
+              </CardDescription>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => downloadVolunteersCsv(volunteers, hoursByVolunteer)}
+              disabled={volunteers.length === 0}
+              className="h-11 rounded-2xl border-slate-300 bg-white px-4 text-slate-700 shadow-sm hover:bg-slate-50"
+            >
+              <Download className="size-4" />
+              Download CSV
+            </Button>
+          </div>
+        </CardHeader>
+
+        <CardContent className="px-6 pb-7 sm:px-10 sm:pb-8">
+          <div className="overflow-hidden rounded-[24px] border border-slate-200 bg-white">
+            <Table>
+              <TableHeader className="bg-[#7a1c1c] [&_tr]:border-0">
+                <TableRow className="hover:bg-[#7a1c1c]">
+                  <TableHead className="h-12 px-4 text-sm font-semibold text-white">
+                    Name
+                  </TableHead>
+                  <TableHead className="h-12 px-4 text-sm font-semibold text-white">
+                    Date Added
+                  </TableHead>
+                  <TableHead className="h-12 px-4 text-sm font-semibold text-white">
+                    Total Hours
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {volunteers.length === 0 ? (
+                  <TableRow className="border-slate-200 hover:bg-white">
+                    <TableCell
+                      colSpan={3}
+                      className="px-4 py-12 text-center text-base text-slate-500"
+                    >
+                      No volunteers yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  volunteers.map((volunteer, index) => (
+                    <TableRow
+                      key={volunteer.id}
+                      className={`border-slate-200 ${
+                        index % 2 === 0 ? "bg-white" : "bg-slate-50/80"
+                      } hover:bg-slate-100/70`}
+                    >
+                      <TableCell className="px-4 py-3 font-medium text-slate-900">
+                        {`${volunteer.firstName} ${volunteer.lastName}`.trim()}
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-slate-700">
+                        {formatAddedLabel(volunteer.createdAt)}
+                      </TableCell>
+                      <TableCell className="px-4 py-3 font-medium text-slate-700">
+                        {hoursByVolunteer
+                          ? formatTotalHours(hoursByVolunteer.get(volunteer.id) ?? 0)
+                          : "—"}
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
       {showModal ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4">
           <Card className="w-full max-w-md rounded-[28px] border-slate-200 bg-white shadow-[0_24px_60px_rgba(15,23,42,0.2)]">
@@ -597,11 +760,26 @@ export default function AdminPageClient({
                   <Input
                     id="new-volunteer"
                     value={newVolunteerName}
-                    onChange={(event) => setNewVolunteerName(event.target.value)}
+                    onChange={(event) => {
+                      setNewVolunteerName(event.target.value);
+                      setDuplicateWarning("");
+                    }}
                     placeholder="First and last name"
                     className="h-12 rounded-2xl border-slate-300 bg-white px-4 text-base shadow-none focus-visible:border-[#7a1c1c] focus-visible:ring-[#7a1c1c]/15"
                   />
                 </div>
+
+                {duplicateWarning ? (
+                  <Alert className="border-amber-200 bg-amber-50 text-left text-amber-900">
+                    <AlertCircle className="size-4" />
+                    <AlertTitle>Possible duplicate</AlertTitle>
+                    <AlertDescription className="text-amber-900">
+                      {duplicateWarning} Check the All Volunteers list first. If
+                      this is a different person with the same name, choose Add
+                      anyway.
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
 
                 <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
                   <Button
@@ -610,6 +788,7 @@ export default function AdminPageClient({
                     onClick={() => {
                       setShowModal(false);
                       setNewVolunteerName("");
+                      setDuplicateWarning("");
                     }}
                     disabled={isAddingVolunteer}
                     className="h-11 rounded-2xl border-slate-300 bg-white px-4 text-slate-700 shadow-sm hover:bg-slate-50"
@@ -621,7 +800,11 @@ export default function AdminPageClient({
                     disabled={isAddingVolunteer}
                     className="h-11 rounded-2xl bg-[#7a1c1c] px-4 text-base font-semibold text-white hover:bg-[#651616] disabled:bg-[#7a1c1c]/70"
                   >
-                    {isAddingVolunteer ? "Adding..." : "Add Volunteer"}
+                    {isAddingVolunteer
+                      ? "Adding..."
+                      : duplicateWarning
+                        ? "Add anyway"
+                        : "Add Volunteer"}
                   </Button>
                 </div>
               </form>

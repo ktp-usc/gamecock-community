@@ -23,6 +23,8 @@ export function volunteerToDraft(volunteer: VolunteerRecord): VolunteerDraft {
 export type CreateVolunteerInput = {
     firstName: string;
     lastName: string;
+    // Skip the same-name check, for a different person who shares a name
+    allowDuplicate?: boolean;
 };
 
 export type UpdateVolunteerInput = {
