@@ -1,4 +1,5 @@
 import type { VolunteerRecord } from "@/lib/api/volunteers";
+import { formatTotalHours } from "@/lib/time-entries";
 
 // YYYY-MM-DD in local time, which sorts correctly in a spreadsheet
 export function formatIsoDate(date: Date) {
@@ -13,15 +14,22 @@ export function toCsvField(value: string) {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-// Full CSV text, starting with a BOM so Excel reads it as UTF-8
-export function buildVolunteersCsv(volunteers: VolunteerRecord[]) {
+// Full CSV text, starting with a BOM so Excel reads it as UTF-8.
+// A null hours map means the time log didn't load, so the hours cells are left blank.
+export function buildVolunteersCsv(
+  volunteers: VolunteerRecord[],
+  hoursByVolunteer: Map<string, number> | null,
+) {
   const rows = [
-    ["First Name", "Last Name", "Date Added"],
+    ["First Name", "Last Name", "Date Added", "Total Hours"],
     ...volunteers.map((volunteer) => [
       volunteer.firstName,
       volunteer.lastName,
       formatIsoDate(new Date(volunteer.createdAt)),
+      hoursByVolunteer
+        ? formatTotalHours(hoursByVolunteer.get(volunteer.id) ?? 0)
+        : "",
     ]),
   ];
-  return "﻿" + rows.map((row) => row.map(toCsvField).join(",")).join("\r\n");
+  return "\uFEFF" + rows.map((row) => row.map(toCsvField).join(",")).join("\r\n");
 }

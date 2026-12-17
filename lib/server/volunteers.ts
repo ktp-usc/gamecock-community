@@ -28,11 +28,28 @@ export async function getVolunteer(id: string) {
     return volunteer;
 }
 
-// validates input, then insert new volunteer into database
+// validates input, refuses a name that already exists (409) unless
+// allowDuplicate is set, then inserts the new volunteer
 export async function createVolunteer(input: CreateVolunteerInput) {
-    return prisma.volunteer.create({
-        data: validateCreateVolunteerInput(input)
-    });
+    const data = validateCreateVolunteerInput(input);
+
+    if (input.allowDuplicate !== true) {
+        const existing = await prisma.volunteer.findFirst({
+            where: {
+                firstName: { equals: data.firstName, mode: "insensitive" },
+                lastName: { equals: data.lastName, mode: "insensitive" }
+            }
+        });
+
+        if (existing) {
+            throw new HttpError(
+                `A volunteer named ${ existing.firstName } ${ existing.lastName } already exists.`,
+                409
+            );
+        }
+    }
+
+    return prisma.volunteer.create({ data });
 }
 
 // validates input, updates a volunteer record

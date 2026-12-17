@@ -11,6 +11,7 @@ async function main() {
     const volunteer = await createVolunteer({
         firstName: "Test",
         lastName: "Volunteer",
+        allowDuplicate: true, // throwaway record; reruns shouldn't hit the same-name check
     });
     console.log("Created:", volunteer);
 
